@@ -25,16 +25,14 @@ pipeline {
         stage('SQL Lint & Static Validate') {
             steps {
                 script {
+                    echo '=== [1/3] SQLFluff Lint (PostgreSQL) ==='
+                    runSqlFluff('lint/.sqlfluff-postgres', 'migrations/postgres')
+
+                    echo '=== [2/3] SQLFluff Lint (Oracle) ==='
+                    runSqlFluff('lint/.sqlfluff-oracle', 'migrations/oracle', '--ignore parsing')
+
                     sh '''
                         set -euo pipefail
-                        echo "=== [1/3] SQLFluff Lint (PostgreSQL) ==="
-                        docker run --rm -v "${WORKSPACE}:/work" -w /work "${SQLFLUFF_IMAGE}" \
-                            lint --config /work/lint/.sqlfluff-postgres /work/migrations/postgres
-
-                        echo "=== [2/3] SQLFluff Lint (Oracle) ==="
-                        docker run --rm -v "${WORKSPACE}:/work" -w /work "${SQLFLUFF_IMAGE}" \
-                            lint --ignore parsing --config /work/lint/.sqlfluff-oracle /work/migrations/oracle
-
                         echo "=== [3/3] Build Candidate Image & Run Destructive SQL Guard ==="
                         docker build -t "${IMMUTABLE_IMAGE}" .
                         docker run --rm "${IMMUTABLE_IMAGE}" validate --scripts-path /app/migrations/postgres
@@ -278,14 +276,20 @@ def deployProvider(String envName, String provider, String targetConn, String im
             sh """
                 set -euo pipefail
                 echo "=== [${envName}][${provider}] Running Drift Check ==="
-                docker run --rm --network "${netName}" \
-                    -v "${reportDir}:/reports" \
+                DRIFT_CID=\$(docker create --network "${netName}" \
                     -e AUTOMIGRATION_CONNECTION_STRING="\${TARGET_CONN}" \
                     -e AUTOMIGRATION_EPHEMERAL_CONNECTION_STRING="\${EPHEM_CONN}" \
                     "${imageRef}" drift-check \
                         --provider "${provider}" \
                         --scripts-path "/app/migrations/${provider}" \
-                        --report-path "/reports/${reportFile}"
+                        --report-path "/tmp/${reportFile}")
+                DRIFT_EXIT=0
+                docker start -a "\${DRIFT_CID}" || DRIFT_EXIT=\$?
+                docker cp "\${DRIFT_CID}:/tmp/${reportFile}" "${reportDir}/${reportFile}" >/dev/null 2>&1 || true
+                docker rm -f "\${DRIFT_CID}" >/dev/null 2>&1 || true
+                if [ "\${DRIFT_EXIT}" -ne 0 ]; then
+                    exit "\${DRIFT_EXIT}"
+                fi
 
                 echo "=== [${envName}][${provider}] Executing Migration ==="
                 docker run --rm \
@@ -303,4 +307,17 @@ def deployProvider(String envName, String provider, String targetConn, String im
             docker network rm "${netName}" >/dev/null 2>&1 || true
         """
     }
+}
+
+def runSqlFluff(String configRelPath, String targetRelPath, String extraFlags = '') {
+    // Use docker create + docker cp instead of -v "${WORKSPACE}:/work" so Jenkins
+    // running inside a container with docker.sock works without host-path mapping issues.
+    sh """
+        set -euo pipefail
+        CID=\$(docker create -w /work "${env.SQLFLUFF_IMAGE}" \
+            lint ${extraFlags} --config "/work/${configRelPath}" "/work/${targetRelPath}")
+        trap 'docker rm -f "\${CID}" >/dev/null 2>&1 || true' EXIT
+        docker cp "${env.WORKSPACE}/." "\${CID}:/work"
+        docker start -a "\${CID}"
+    """
 }
