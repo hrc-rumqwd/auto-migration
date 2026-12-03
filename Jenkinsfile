@@ -60,27 +60,27 @@ pipeline {
             }
         }
 
-        stage('Push Immutable Image') {
-            when {
-                anyOf {
-                    branch 'main'
-                    branch 'master'
-                }
-            }
-            steps {
-                withCredentials([usernamePassword(
-                    credentialsId: 'docker-registry-creds',
-                    usernameVariable: 'REGISTRY_USER',
-                    passwordVariable: 'REGISTRY_PASS'
-                )]) {
-                    sh '''
-                        set -euo pipefail
-                        echo "${REGISTRY_PASS}" | docker login "${DOCKER_REGISTRY}" -u "${REGISTRY_USER}" --password-stdin
-                        docker push "${IMMUTABLE_IMAGE}"
-                    '''
-                }
-            }
-        }
+        // stage('Push Immutable Image') {
+        //     when {
+        //         anyOf {
+        //             branch 'main'
+        //             branch 'master'
+        //         }
+        //     }
+        //     steps {
+        //         withCredentials([usernamePassword(
+        //             credentialsId: 'docker-registry-creds',
+        //             usernameVariable: 'REGISTRY_USER',
+        //             passwordVariable: 'REGISTRY_PASS'
+        //         )]) {
+        //             sh '''
+        //                 set -euo pipefail
+        //                 echo "${REGISTRY_PASS}" | docker login "${DOCKER_REGISTRY}" -u "${REGISTRY_USER}" --password-stdin
+        //                 docker push "${IMMUTABLE_IMAGE}"
+        //             '''
+        //         }
+        //     }
+        // }
 
         stage('Deploy Dev') {
             when {
