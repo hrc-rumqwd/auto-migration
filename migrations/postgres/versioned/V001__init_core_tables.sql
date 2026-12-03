@@ -14,9 +14,6 @@ SET client_min_messages = warning;
 
 SET default_tablespace = '';
 
-SET default_with_oids = true;
-
-
 ---
 --- drop tables
 ---
