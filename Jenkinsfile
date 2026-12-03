@@ -60,27 +60,36 @@ pipeline {
             }
         }
 
-        // stage('Push Immutable Image') {
-        //     when {
-        //         anyOf {
-        //             branch 'main'
-        //             branch 'master'
-        //         }
-        //     }
-        //     steps {
-        //         withCredentials([usernamePassword(
-        //             credentialsId: 'docker-registry-creds',
-        //             usernameVariable: 'REGISTRY_USER',
-        //             passwordVariable: 'REGISTRY_PASS'
-        //         )]) {
-        //             sh '''
-        //                 set -euo pipefail
-        //                 echo "${REGISTRY_PASS}" | docker login "${DOCKER_REGISTRY}" -u "${REGISTRY_USER}" --password-stdin
-        //                 docker push "${IMMUTABLE_IMAGE}"
-        //             '''
-        //         }
-        //     }
-        // }
+        stage('Push Immutable Image') {
+            when {
+                allOf {
+                    anyOf {
+                        branch 'main'
+                        branch 'master'
+                    }
+                    expression { return env.AUTOMIG_REGISTRY?.trim() }
+                }
+            }
+            steps {
+                script {
+                    if (env.DOCKER_REGISTRY.startsWith('localhost:') || env.DOCKER_REGISTRY.startsWith('127.0.0.1:')) {
+                        sh 'docker push "${IMMUTABLE_IMAGE}"'
+                    } else {
+                        withCredentials([usernamePassword(
+                            credentialsId: 'docker-registry-creds',
+                            usernameVariable: 'REGISTRY_USER',
+                            passwordVariable: 'REGISTRY_PASS'
+                        )]) {
+                            sh '''
+                                set -euo pipefail
+                                echo "${REGISTRY_PASS}" | docker login "${DOCKER_REGISTRY}" -u "${REGISTRY_USER}" --password-stdin
+                                docker push "${IMMUTABLE_IMAGE}"
+                            '''
+                        }
+                    }
+                }
+            }
+        }
 
         stage('Deploy Dev') {
             when {
@@ -114,8 +123,14 @@ pipeline {
                 }
             }
             steps {
-                input message: 'Approve database migration deployment to UAT?', ok: 'Deploy UAT'
-                deployEnvironment('uat', 'db-conn-postgres-uat', 'db-conn-oracle-uat', "${env.IMMUTABLE_IMAGE}")
+                script {
+                    if (!hasCredential('db-conn-postgres-uat') && !hasCredential('db-conn-oracle-uat')) {
+                        echo '[SKIP] Neither db-conn-postgres-uat nor db-conn-oracle-uat is configured — skipping UAT.'
+                        return
+                    }
+                    input message: 'Approve database migration deployment to UAT?', ok: 'Deploy UAT'
+                    deployEnvironment('uat', 'db-conn-postgres-uat', 'db-conn-oracle-uat', "${env.IMMUTABLE_IMAGE}")
+                }
             }
         }
 
@@ -128,6 +143,10 @@ pipeline {
             }
             steps {
                 script {
+                    if (!hasCredential('db-conn-postgres-prod') && !hasCredential('db-conn-oracle-prod')) {
+                        echo '[SKIP] Neither db-conn-postgres-prod nor db-conn-oracle-prod is configured — skipping Prod.'
+                        return
+                    }
                     def approval = input(
                         message: 'Approve database migration deployment to PRODUCTION?',
                         ok: 'Deploy Prod',
@@ -142,8 +161,8 @@ pipeline {
                     if (!approval) {
                         error('Production deployment aborted: BACKUP_CONFIRMED checkbox must be checked.')
                     }
+                    deployEnvironment('prod', 'db-conn-postgres-prod', 'db-conn-oracle-prod', "${env.IMMUTABLE_IMAGE}")
                 }
-                deployEnvironment('prod', 'db-conn-postgres-prod', 'db-conn-oracle-prod', "${env.IMMUTABLE_IMAGE}")
             }
         }
     }
@@ -220,14 +239,38 @@ def runEphemeralDryRun(String provider, String imageRef) {
     }
 }
 
-def deployEnvironment(String envName, String pgCredId, String oraCredId, String imageRef) {
-    withCredentials([
-        string(credentialsId: pgCredId, variable: 'PG_TARGET_CONN'),
-        string(credentialsId: oraCredId, variable: 'ORA_TARGET_CONN')
-    ]) {
-        deployProvider(envName, 'postgres', "${PG_TARGET_CONN}", imageRef)
-        deployProvider(envName, 'oracle', "${ORA_TARGET_CONN}", imageRef)
+def hasCredential(String credId) {
+    try {
+        withCredentials([string(credentialsId: credId, variable: '_PROBE')]) {
+            return true
+        }
+    } catch (Exception e) {
+        if (e.getClass().getSimpleName().contains('CredentialNotFound') || e.message?.contains('Could not find credentials entry')) {
+            return false
+        }
+        throw e
     }
+}
+
+def tryDeployProvider(String envName, String provider, String credId, String imageRef) {
+    if (!hasCredential(credId)) {
+        echo "[SKIP] Credential '${credId}' not configured — skipping ${envName}/${provider}."
+        return
+    }
+    withCredentials([string(credentialsId: credId, variable: 'TARGET_CONN')]) {
+        deployProvider(envName, provider, "${TARGET_CONN}", imageRef)
+    }
+}
+
+def deployEnvironment(String envName, String pgCredId, String oraCredId, String imageRef) {
+    parallel(
+        "${envName}-postgres": {
+            tryDeployProvider(envName, 'postgres', pgCredId, imageRef)
+        },
+        "${envName}-oracle": {
+            tryDeployProvider(envName, 'oracle', oraCredId, imageRef)
+        }
+    )
 }
 
 def deployProvider(String envName, String provider, String targetConn, String imageRef) {
@@ -310,14 +353,15 @@ def deployProvider(String envName, String provider, String targetConn, String im
 }
 
 def runSqlFluff(String configRelPath, String targetRelPath, String extraFlags = '') {
-    // Use docker create + docker cp instead of -v "${WORKSPACE}:/work" so Jenkins
-    // running inside a container with docker.sock works without host-path mapping issues.
+    // Use docker create + docker cp (only lint/ & migrations/) instead of -v "${WORKSPACE}:/work"
+    // so Jenkins with docker.sock works without host-path mapping or copying .git/bin/obj.
     sh """
         set -euo pipefail
         CID=\$(docker create -w /work "${env.SQLFLUFF_IMAGE}" \
             lint ${extraFlags} --config "/work/${configRelPath}" "/work/${targetRelPath}")
         trap 'docker rm -f "\${CID}" >/dev/null 2>&1 || true' EXIT
-        docker cp "${env.WORKSPACE}/." "\${CID}:/work"
+        docker cp "${env.WORKSPACE}/lint" "\${CID}:/work/lint"
+        docker cp "${env.WORKSPACE}/migrations" "\${CID}:/work/migrations"
         docker start -a "\${CID}"
     """
 }
