@@ -1,0 +1,35 @@
+## .NET / Visual Studio / Rider
+bin/
+obj/
+out/
+publish/
+TestResults/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+.idea/
+*.trx
+*.coverage
+*.coveragexml
+*.nupkg
+*.snupkg
+
+## AutoMigration generated outputs & reports
+reports/
+drift-report*.md
+drift-report*.json
+.sqlfluff_cache/
+
+## Local secrets & overrides
+.env
+.env.*
+appsettings.*.local.json
+
+## OS & Temp files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
