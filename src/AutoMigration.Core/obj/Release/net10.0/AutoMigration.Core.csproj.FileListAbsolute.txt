@@ -1,0 +1,12 @@
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\bin\Release\net10.0\AutoMigration.Core.deps.json
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\bin\Release\net10.0\AutoMigration.Core.dll
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\bin\Release\net10.0\AutoMigration.Core.pdb
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\obj\Release\net10.0\AutoMigration.Core.csproj.AssemblyReference.cache
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\obj\Release\net10.0\AutoMigration.Core.GeneratedMSBuildEditorConfig.editorconfig
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\obj\Release\net10.0\AutoMigration.Core.AssemblyInfoInputs.cache
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\obj\Release\net10.0\AutoMigration.Core.AssemblyInfo.cs
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\obj\Release\net10.0\AutoMigration.Core.csproj.CoreCompileInputs.cache
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\obj\Release\net10.0\AutoMigration.Core.dll
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\obj\Release\net10.0\refint\AutoMigration.Core.dll
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\obj\Release\net10.0\AutoMigration.Core.pdb
+C:\Workspace\sources\auto-migration\src\AutoMigration.Core\obj\Release\net10.0\ref\AutoMigration.Core.dll

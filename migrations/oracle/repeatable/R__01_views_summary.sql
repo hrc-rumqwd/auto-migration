@@ -1,0 +1,12 @@
+-- R__01: Repeatable summary view for active users and order totals (Oracle)
+CREATE OR REPLACE VIEW VW_USER_ORDER_SUMMARY AS
+SELECT
+    u.ID AS USER_ID,
+    u.USERNAME,
+    u.EMAIL,
+    COUNT(o.ID) AS TOTAL_ORDERS,
+    NVL(SUM(o.TOTAL_AMOUNT), 0) AS TOTAL_SPENT
+FROM USERS u
+LEFT JOIN ORDERS o ON o.USER_ID = u.ID
+WHERE u.IS_ACTIVE = 1
+GROUP BY u.ID, u.USERNAME, u.EMAIL;

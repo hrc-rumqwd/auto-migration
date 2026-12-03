@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AutoMigration.Cli/AutoMigration.Cli.csproj" />
+    <Project Path="src/AutoMigration.Core/AutoMigration.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AutoMigration.Tests/AutoMigration.Tests.csproj" />
+  </Folder>
+</Solution>
