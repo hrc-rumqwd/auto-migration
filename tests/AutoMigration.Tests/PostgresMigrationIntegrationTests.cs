@@ -97,20 +97,25 @@ public sealed class PostgresMigrationIntegrationTests : IAsyncLifetime
         var source = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "..", "migrations", providerFolder));
         var dest = Path.Combine(Path.GetTempPath(), $"automig-it-{providerFolder}-{Guid.NewGuid():N}");
-        CopyDirectory(source, dest);
-        return dest;
-    }
 
-    private static void CopyDirectory(string sourceDir, string destDir)
-    {
-        Directory.CreateDirectory(destDir);
-        foreach (var file in Directory.GetFiles(sourceDir))
+        var versionedDest = Path.Combine(dest, "versioned");
+        var repeatableDest = Path.Combine(dest, "repeatable");
+        Directory.CreateDirectory(versionedDest);
+        Directory.CreateDirectory(repeatableDest);
+
+        string[] baselineVersioned = ["V001__init_core_tables.sql", "V002__add_audit_columns.sql"];
+        string[] baselineRepeatable = ["R__01_views_summary.sql", "R__02_fn_user_order_count.sql"];
+
+        foreach (var file in baselineVersioned)
         {
-            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)));
+            File.Copy(Path.Combine(source, "versioned", file), Path.Combine(versionedDest, file));
         }
-        foreach (var dir in Directory.GetDirectories(sourceDir))
+
+        foreach (var file in baselineRepeatable)
         {
-            CopyDirectory(dir, Path.Combine(destDir, Path.GetFileName(dir)));
+            File.Copy(Path.Combine(source, "repeatable", file), Path.Combine(repeatableDest, file));
         }
+
+        return dest;
     }
 }

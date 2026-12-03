@@ -1,4 +1,5 @@
 using System.CommandLine;
+using AutoMigration.Core.Drift;
 using AutoMigration.Core.Execution;
 using AutoMigration.Core.Models;
 
@@ -13,6 +14,7 @@ public static class Program
         rootCommand.Subcommands.Add(BuildValidateCommand());
         rootCommand.Subcommands.Add(BuildStatusCommand());
         rootCommand.Subcommands.Add(BuildMigrateCommand());
+        rootCommand.Subcommands.Add(BuildDriftCheckCommand());
 
         return rootCommand.Parse(args).Invoke();
     }
@@ -169,6 +171,88 @@ public static class Program
                 Console.WriteLine($"  + {script}");
             }
             return 0;
+        });
+
+        return cmd;
+    }
+
+    private static Command BuildDriftCheckCommand()
+    {
+        var providerOpt = CreateProviderOption();
+        var targetConnOpt = new Option<string?>("--target-connection")
+        {
+            Description = "Target database connection string (falls back to AUTOMIGRATION_CONNECTION_STRING)"
+        };
+        var ephemeralConnOpt = new Option<string?>("--ephemeral-connection")
+        {
+            Description = "Ephemeral database connection string (falls back to AUTOMIGRATION_EPHEMERAL_CONNECTION_STRING)"
+        };
+        var scriptsPathOpt = CreateScriptsPathOption();
+        var reportPathOpt = new Option<string?>("--report-path")
+        {
+            Description = "Optional file path to write drift report (.md or .json)"
+        };
+
+        var cmd = new Command("drift-check", "Detect schema drift between target database and ephemeral database built from Git")
+        {
+            providerOpt,
+            targetConnOpt,
+            ephemeralConnOpt,
+            scriptsPathOpt,
+            reportPathOpt
+        };
+
+        cmd.SetAction(parseResult =>
+        {
+            var provider = parseResult.GetValue(providerOpt);
+            var targetConn = ResolveConnectionString(parseResult.GetValue(targetConnOpt), provider);
+            var ephemeralConn = parseResult.GetValue(ephemeralConnOpt)
+                ?? Environment.GetEnvironmentVariable("AUTOMIGRATION_EPHEMERAL_CONNECTION_STRING");
+            var scriptsPath = parseResult.GetValue(scriptsPathOpt)!;
+            var reportPath = parseResult.GetValue(reportPathOpt);
+
+            if (string.IsNullOrWhiteSpace(targetConn))
+            {
+                Console.Error.WriteLine("Target connection string is required via --target-connection or AUTOMIGRATION_CONNECTION_STRING.");
+                return 1;
+            }
+
+            if (string.IsNullOrWhiteSpace(ephemeralConn))
+            {
+                Console.Error.WriteLine("Ephemeral connection string is required via --ephemeral-connection or AUTOMIGRATION_EPHEMERAL_CONNECTION_STRING.");
+                return 1;
+            }
+
+            var runner = new DriftCheckRunner();
+            var result = runner.Run(new DriftCheckOptions(provider, targetConn, ephemeralConn, scriptsPath));
+
+            if (!result.Success || result.Report is null)
+            {
+                Console.Error.WriteLine("[DRIFT CHECK ERROR]");
+                foreach (var err in result.Errors)
+                {
+                    Console.Error.WriteLine($"  - {err}");
+                }
+                return 1;
+            }
+
+            Console.WriteLine(result.Report.FormatConsole());
+
+            if (!string.IsNullOrWhiteSpace(reportPath))
+            {
+                var content = reportPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                    ? result.Report.FormatJson()
+                    : result.Report.FormatMarkdown();
+                var dir = Path.GetDirectoryName(Path.GetFullPath(reportPath));
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                File.WriteAllText(reportPath, content);
+                Console.WriteLine($"Drift report written to '{reportPath}'.");
+            }
+
+            return result.Report.HasDrift ? 2 : 0;
         });
 
         return cmd;

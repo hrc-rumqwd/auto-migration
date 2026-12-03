@@ -1,46 +1,34 @@
-# AutoMigration — Phase 1 Contract & Project Tracking
+# AutoMigration — Contracts, Project Tracking & Testing Guide
 
-> **Cập nhật lần cuối**: 2026-12-02  
-> **Trạng thái tổng thể**: **Phase 1: DONE** | Phase 2: PENDING | Phase 3: PENDING  
+> **Cập nhật lần cuối**: 2026-12-03  
+> **Trạng thái tổng thể**: **Phase 1: DONE** | **Phase 2: DONE** | Phase 3: PENDING  
 > **Tài liệu kế hoạch gốc**: [`docs/IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md)
 
 ---
 
-## 1. Contract đã chốt cho Phase 1 (Locked Contracts)
+## 1. Phase 1: Core MVP — Standalone Migrator Engine & Docker (**DONE**)
 
-### 1.1. Contract cấu trúc thư mục & đặt tên SQL
-- Thư mục gốc chứa script: `migrations/<provider>/` (`postgres` cho ứng dụng mới, `oracle` cho ứng dụng cũ/legacy).
-- Chỉ 2 thư mục con ở cấp 1 được quét (`SearchOption.TopDirectoryOnly`):
-  - `versioned/`: Bắt buộc khớp regex `^V(\d+(?:[._]\d+)*)__([a-z0-9_]+)\.sql$` (VD: `V001__init_core_tables.sql`).
-  - `repeatable/`: Bắt buộc khớp regex `^R__([a-z0-9_]+)\.sql$` (VD: `R__01_views_summary.sql`).
-- **Quy tắc Fail-Fast**:
-  - Đặt file `.sql` sai quy ước tên trong `versioned/` hoặc `repeatable/`, trùng số version, hoặc đặt file `.sql` trực tiếp ở root `migrations/<provider>/` → **Báo lỗi ngay (`exit code = 1`)**.
-  - Các thư mục khác ngoài `versioned/` và `repeatable/` hiện **không được consume** (bị bỏ qua).
-- **Thứ tự thực thi**: Toàn bộ `versioned` (sắp xếp tự nhiên theo số phiên bản, VD: `V2` < `V10`) chạy trước, sau đó đến `repeatable` (theo thứ tự bảng chữ cái).
+### 1.1. Contract đã chốt (Locked Contracts)
+- **Cấu trúc thư mục & đặt tên SQL**:
+  - Thư mục gốc theo DBMS: `migrations/postgres/` (app mới) và `migrations/oracle/` (app cũ/legacy).
+  - Chỉ quét cấp 1 (`SearchOption.TopDirectoryOnly`) trong 2 thư mục:
+    - `versioned/`: Bắt buộc khớp `^V(\d+(?:[._]\d+)*)__([a-z0-9_]+)\.sql$` (VD: `V001__init_core_tables.sql`).
+    - `repeatable/`: Bắt buộc khớp `^R__([a-z0-9_]+)\.sql$` (VD: `R__01_views_summary.sql`).
+  - **Fail-Fast**: Sai tên file, trùng số version, hoặc đặt file `.sql` ở root `migrations/<provider>/` → báo lỗi ngay (`exit code = 1`). Các thư mục khác ngoài `versioned/` và `repeatable/` bị bỏ qua.
+  - **Thứ tự thực thi**: Toàn bộ `versioned` (sort tự nhiên: `V2` < `V10`) chạy trước, sau đó đến `repeatable` (sort bảng chữ cái).
+- **Journal, Checksum & Execution**:
+  - Bảng tracking `schema_migration_history` được lưu trực tiếp trong target DB (`id`, `script_name`, `script_type`, `version`, `checksum_sha256`, `applied_at_utc`, `execution_ms`, `applied_by`).
+  - Checksum SHA-256 chuẩn hóa `\r\n` → `\n` và `TrimEnd()` (đồng nhất Windows/Linux).
+  - File `V*` đã chạy là **bất biến** (sửa/xóa → chặn chạy, `exit code = 1`); file `R__*` tự động chạy lại và upsert khi hash đổi.
+  - **PostgreSQL**: `WithTransactionPerScript()` qua `Npgsql`.
+  - **Oracle**: `WithoutTransaction()` + `OracleSmartConnectionManager` hỗ trợ đồng thời `;` (DDL) và `/` (PL/SQL block), bỏ qua block chỉ chứa comment.
+- **CLI & Docker**:
+  - Commands: `validate`, `status`, `migrate`.
+  - Connection string resolution: `--connection` → `AUTOMIGRATION_CONNECTION_STRING` → `AUTOMIGRATION_{PROVIDER}_CONNECTION_STRING`.
+  - Exit codes: `0` (thành công), `1` (lỗi).
+  - Docker image đóng gói CLI `.NET 10` + thư mục `/app/migrations/`.
 
-### 1.2. Contract Journal, Checksum & Execution
-- **Bảng tracking**: `schema_migration_history` (tự động khởi tạo nếu chưa có):
-  - Các cột: `id`, `script_name`, `script_type` (`Versioned` | `Repeatable`), `version`, `checksum_sha256`, `applied_at_utc`, `execution_ms`, `applied_by`.
-- **Chuẩn hóa Checksum**: Tính SHA-256 sau khi chuẩn hóa `\r\n` → `\n` và `TrimEnd()`, đảm bảo hash đồng nhất giữa Windows và Linux/Docker.
-- **Tính bất biến (Immutability)**: Mọi file `V*` đã ghi nhận trong `schema_migration_history` nếu bị sửa hoặc xóa khỏi repo → **Chặn chạy toàn bộ pipeline (`exit code = 1`)**.
-- **Repeatable (`R__*`)**: Chỉ chạy lại khi file mới hoặc `checksum_sha256` thay đổi, và thực hiện upsert (`ON CONFLICT` trên PostgreSQL / `MERGE INTO` trên Oracle) vào `schema_migration_history`.
-- **Đặc thù DBMS**:
-  - **PostgreSQL**: Chạy `WithTransactionPerScript()` qua `Npgsql`.
-  - **Oracle**: Chạy `WithoutTransaction()` (do Oracle implicit commit DDL) kết hợp `OracleSmartConnectionManager` hỗ trợ song song `;` cho DDL thông thường, `/` trên dòng riêng cho PL/SQL block, và tự động bỏ qua block chỉ chứa comment.
-
-### 1.3. Contract CLI & Docker
-- **Commands**:
-  - `validate --scripts-path <path> [--target-version <ver>]`
-  - `status --provider <postgres|oracle> --scripts-path <path> [--connection <conn>]`
-  - `migrate --provider <postgres|oracle> --scripts-path <path> [--connection <conn>] [--target-version <ver>] [--applied-by <actor>]`
-- **Secret / Connection Resolution**: Ưu tiên `--connection`, sau đó đến `AUTOMIGRATION_CONNECTION_STRING`, rồi `AUTOMIGRATION_POSTGRES_CONNECTION_STRING` / `AUTOMIGRATION_ORACLE_CONNECTION_STRING`.
-- **Exit Codes**: `0` (thành công), `1` (lỗi validate / checksum mismatch / lỗi thực thi SQL / thiếu tham số). *(Phase 2 sẽ bổ sung `exit code = 2` cho trạng thái phát hiện Drift).*
-- **Docker Image**: Đóng gói binary `.NET 10` + thư mục `migrations/` vào `/app/migrations/` với `ENTRYPOINT ["dotnet", "/app/AutoMigration.Cli.dll"]`.
-
----
-
-## 2. Những gì đã thực hiện trong Phase 1
-
+### 1.2. Deliverables đã hoàn thành
 | Nhóm | Thành phần | Đường dẫn | Trạng thái |
 | :--- | :--- | :--- | :---: |
 | **Solution & Config** | SDK pin `.NET 10.0.403`, NuGet source, Solution | `global.json`, `NuGet.Config`, `AutoMigration.slnx` | Done |
@@ -49,55 +37,126 @@
 | **Extended Journal** | Tracking table PG/Oracle, immutability check, repeatable upsert | `src/AutoMigration.Core/Journal/ExtendedMigrationJournal.cs` | Done |
 | **Execution Engine** | DbUp runner + Oracle `;` / `/` PL/SQL splitter | `src/AutoMigration.Core/Execution/MigrationRunner.cs`, `OracleSmartCommandSplitter.cs` | Done |
 | **CLI** | `validate`, `status`, `migrate` | `src/AutoMigration.Cli/Program.cs` | Done |
-| **Sample SQL** | Bộ script mẫu `V001`, `V002`, `R__01`, `R__02` cho PG & Oracle | `migrations/postgres/*`, `migrations/oracle/*` | Done |
+| **Sample SQL** | Bộ script mẫu cho PG & Oracle | `migrations/postgres/*`, `migrations/oracle/*` | Done |
 | **Containerization** | Multi-stage Dockerfile & Local Compose (PG 17 + Oracle 23 Free) | `Dockerfile`, `.dockerignore`, `docker-compose.local.yml` | Done |
 | **Tests** | 5 Unit tests + 2 PG Testcontainers + 1 Oracle Testcontainers | `tests/AutoMigration.Tests/*.cs` | Done |
 
+### 1.3. Những gì đã được đảm bảo (Verified Guarantees)
+- [x] `dotnet build AutoMigration.slnx -c Release` thành công (`0` errors).
+- [x] **Unit Tests (5/5 Passed)**: Sort tự nhiên, chặn sai tên/trùng version, filter `--target-version`, chuẩn hóa CRLF/LF, phát hiện sửa `V*`.
+- [x] **Integration Tests PostgreSQL (2/2 Passed)** & **Oracle (1/1 Passed)**: Fresh migrate, idempotency, repeatable re-run, checksum mismatch block, `--target-version`.
+- [x] **Docker Image (`auto-migration:phase1`)**: Build thành công và `validate` pass trong container cho cả PostgreSQL và Oracle.
+
+### 1.4. Hướng dẫn Test Phase 1
+1. **Chạy toàn bộ automated tests**:
+   ```powershell
+   dotnet test AutoMigration.slnx -c Release
+   ```
+2. **Validate cấu trúc SQL scripts (không cần DB)**:
+   ```powershell
+   dotnet run --project src/AutoMigration.Cli -- validate --scripts-path ./migrations/postgres
+   dotnet run --project src/AutoMigration.Cli -- validate --scripts-path ./migrations/oracle
+   ```
+3. **Test migrate thực tế trên DB local**:
+   ```powershell
+   docker compose -f docker-compose.local.yml up -d
+   dotnet run --project src/AutoMigration.Cli -- status --provider postgres --connection "Host=localhost;Port=5432;Database=appdb;Username=appuser;Password=apppass" --scripts-path ./migrations/postgres
+   dotnet run --project src/AutoMigration.Cli -- migrate --provider postgres --connection "Host=localhost;Port=5432;Database=appdb;Username=appuser;Password=apppass" --scripts-path ./migrations/postgres
+   ```
+4. **Test đóng gói Docker**:
+   ```powershell
+   docker build -t auto-migration:phase1 .
+   docker run --rm auto-migration:phase1 validate --scripts-path /app/migrations/postgres
+   ```
+
 ---
 
-## 3. Những gì đã có & được đảm bảo (Verified Guarantees)
+## 2. Phase 2: Built-in Schema Drift Detection (**DONE**)
 
-Toàn bộ các đảm bảo dưới đây đã được kiểm chứng thực tế bằng automated test & Docker build:
+### 2.1. Contract đã chốt (Locked Contracts)
+- **Cơ chế hoạt động của `drift-check`**:
+  1. Đọc phiên bản `V_current` mới nhất từ `schema_migration_history` trên **Target DB** (chỉ đọc, không sửa đổi Target DB).
+  2. Nếu `V_current != null`, chạy migration từ Git lên **Ephemeral DB** trắng đến đúng mốc `--target-version V_current`. Nếu `V_current == null`, Ephemeral DB giữ nguyên trống.
+  3. Trích xuất `CanonicalSchemaSnapshot` (Tables, Columns, Constraints, Indexes, Views, Routines) từ cả 2 DB, chuẩn hóa bỏ qua nhiễu hệ thống (bảng `schema_migration_history`, tên constraint tự sinh `SYS_C*` của Oracle, type-cast default của PostgreSQL, khoảng trắng/chữ hoa-thường trong định nghĩa View/Routine).
+  4. So sánh **Expected (Ephemeral DB)** vs **Actual (Target DB)** và phân loại sai lệch: `MissingInTarget`, `ExtraInTarget`, `Modified`.
+- **CLI Contract**:
+  - `drift-check --provider <postgres|oracle> --target-connection <conn> --ephemeral-connection <conn> --scripts-path <path> [--report-path <file.md|file.json>]`
+  - Fallback env vars: `AUTOMIGRATION_CONNECTION_STRING` (target), `AUTOMIGRATION_EPHEMERAL_CONNECTION_STRING` (ephemeral).
+  - **Exit Codes**: `0` (**NO DRIFT** — an toàn để deploy), `2` (**DRIFT DETECTED** — chặn deploy), `1` (lỗi vận hành/kết nối).
 
-- [x] **Build chuẩn .NET 10**: `dotnet build AutoMigration.slnx -c Release` thành công với `0` errors.
-- [x] **Unit Tests (5/5 Passed)**:
-  - Sắp xếp version tự nhiên (`V1` < `V2` < `V10`) và luôn chạy `Versioned` trước `Repeatable`.
-  - Chặn tên file sai quy ước và chặn trùng version.
-  - Lọc chính xác theo `--target-version`.
-  - Checksum SHA-256 bất biến với khác biệt `CRLF` / `LF`.
-  - `VerifyImmutability` phát hiện khi file `V*` đã chạy bị chỉnh sửa.
-- [x] **Integration Tests PostgreSQL (`postgres:17-alpine` — 2/2 Passed)**:
-  - Fresh migrate 4 scripts (`V001`, `V002`, `R__01`, `R__02`) thành công.
-  - Re-run lần 2 đạt idempotency (`0` script chạy lại).
-  - Sửa file `R__01` → chỉ `R__01` chạy lại và cập nhật checksum.
-  - Sửa file `V001` đã chạy → chặn với lỗi `Checksum mismatch`.
-  - Chạy `--target-version V001` → dừng đúng ở `V001`, không chạy `V002`.
-- [x] **Integration Tests Oracle (`gvenzl/oracle-free:23-slim-faststart` — 1/1 Passed)**:
-  - Fresh migrate 4 scripts (bao gồm cả PL/SQL function dùng `/` và DDL dùng `;`).
-  - Re-run lần 2 đạt idempotency (`0` script chạy lại).
-  - Sửa file PL/SQL `R__02` (kể cả thêm comment cuối file) → chỉ `R__02` chạy lại.
-  - Sửa file `V001` đã chạy → chặn với lỗi `Checksum mismatch`.
-- [x] **Docker Image (`auto-migration:phase1`)**: Build thành công và chạy `validate` bên trong container cho cả `/app/migrations/postgres` và `/app/migrations/oracle` (`[VALIDATE OK]`).
+### 2.2. Deliverables đã hoàn thành
+| Nhóm | Thành phần | Đường dẫn | Trạng thái |
+| :--- | :--- | :--- | :---: |
+| **Canonical Model** | Mô hình snapshot chuẩn hóa & semantic key cho Constraint/Index | `src/AutoMigration.Core/Drift/CanonicalSchemaSnapshot.cs`, `ISchemaInspector.cs` | Done |
+| **Normalizer** | Loại bỏ bảng nội bộ, chuẩn hóa identifier/SQL/default/type-cast | `src/AutoMigration.Core/Drift/SchemaNormalizer.cs` | Done |
+| **PostgreSQL Inspector** | Đọc metadata từ `pg_catalog` (`pg_class`, `pg_attribute`, `pg_constraint`, `pg_index`, `pg_views`, `pg_proc`) | `src/AutoMigration.Core/Drift/PostgresSchemaInspector.cs` | Done |
+| **Oracle Inspector** | Đọc từ `USER_TABLES`, `USER_TAB_COLUMNS`, `USER_CONSTRAINTS`, `USER_INDEXES`, `USER_VIEWS`, `USER_SOURCE` (`InitialLONGFetchSize = -1`) | `src/AutoMigration.Core/Drift/OracleSchemaInspector.cs` | Done |
+| **Diff Engine & Runner** | So sánh snapshot, xuất Console / Markdown / JSON report, điều phối `V_current` | `src/AutoMigration.Core/Drift/SchemaDiffEngine.cs`, `DriftCheckRunner.cs` | Done |
+| **CLI Command** | Subcommand `drift-check` trả về exit code `0` / `2` / `1` | `src/AutoMigration.Cli/Program.cs` | Done |
+| **Drift Tests** | Integration tests trên Testcontainers cho cả PostgreSQL và Oracle | `tests/AutoMigration.Tests/DriftDetectionIntegrationTests.cs` | Done |
+
+### 2.3. Những gì đã được đảm bảo (Verified Guarantees)
+- [x] **Toàn bộ Test Suite (10/10 Passed)**:
+  - **PostgreSQL Drift Test**: 0 false positive khi khớp; tự dừng Ephemeral DB ở `V001` khi Target DB mới ở `V001` dù repo có `V002`; phát hiện chính xác cột thêm tay (`ExtraInTarget`) & index bị xóa (`MissingInTarget`); CLI trả về `exit code = 2` và xuất báo cáo `.md`.
+  - **Oracle Drift Test**: 0 false positive (xử lý chuẩn `SYS_C*`, `DATA_DEFAULT`, `USER_VIEWS`, `USER_SOURCE`) và phát hiện chính xác cột thêm tay (`ROGUE_COL`).
+- [x] **Kiểm chứng thực tế trên PostgreSQL 14 bảng**: Đã chạy `drift-check` trên schema thực tế 14 bảng (Northwind) ở mốc `V001` và xác nhận `Target Current Version: V001` → **`NO DRIFT`** (`0` false positive).
+
+### 2.4. Hướng dẫn Test Phase 2
+1. **Chạy automated drift tests (Testcontainers PG + Oracle)**:
+   ```powershell
+   dotnet test AutoMigration.slnx -c Release --filter "FullyQualifiedName~DriftDetection"
+   ```
+2. **Test thực tế với Target DB + Ephemeral DB (PostgreSQL)**:
+   ```powershell
+   # Bước 1: Dựng 1 Ephemeral DB trắng tạm thời
+   docker run -d --name pg-ephemeral -e POSTGRES_USER=appuser -e POSTGRES_PASSWORD=apppass -e POSTGRES_DB=ephemeraldb -p 5439:5432 postgres:17-alpine
+
+   # Bước 2: Chạy drift-check (kỳ vọng: NO DRIFT, exit code = 0)
+   dotnet run --project src/AutoMigration.Cli -- drift-check `
+     --provider postgres `
+     --target-connection "<TARGET_PG_CONN>" `
+     --ephemeral-connection "Host=localhost;Port=5439;Database=ephemeraldb;Username=appuser;Password=apppass" `
+     --scripts-path ./migrations/postgres `
+     --report-path ./drift-report.md
+
+   # Bước 3 (Tùy chọn - Test bắt lỗi Drift): Chạy tay ALTER TABLE trên Target DB, tạo lại Ephemeral DB trắng rồi chạy lại Bước 2 -> kỳ vọng exit code = 2 và liệt kê đúng cột bị lệch trong drift-report.md.
+
+   # Bước 4: Xóa Ephemeral DB sau khi xong
+   docker rm -f pg-ephemeral
+   ```
 
 ---
 
-## 4. Kế hoạch tiếp theo & Bảng Tracking Tiến độ
+## 3. Phase 3: SQL Linting, Safety Gates & Jenkins CI/CD (**PENDING**)
 
-### Phase 2: Built-in Schema Drift Detection (Tiếp theo)
-- **Mục tiêu**: Phát hiện thay đổi thủ công ngoài luồng trên DB đích trước khi deploy.
-- **Các đầu việc cần làm**:
-  - [ ] Định nghĩa `CanonicalSchemaSnapshot` & `ISchemaInspector`.
-  - [ ] Triển khai `PostgresSchemaInspector` (`pg_catalog` / `information_schema`, loại trừ `schema_migration_history`).
-  - [ ] Triển khai `OracleSchemaInspector` (`USER_TABLES`, `USER_TAB_COLUMNS`, `USER_CONSTRAINTS`, `USER_INDEXES`, `USER_VIEWS`, `USER_SOURCE`, `USER_TRIGGERS`).
-  - [ ] Triển khai `SchemaNormalizer` (loại bỏ tên constraint tự sinh `SYS_C*`, chuẩn hóa whitespace/casing).
-  - [ ] Triển khai `SchemaDiffEngine` (xuất `MISSING_IN_TARGET`, `EXTRA_IN_TARGET`, `MODIFIED` ra Console + JSON/Markdown report).
-  - [ ] Thêm lệnh CLI `drift-check` (tự đọc `V_current` từ target DB, dựng ephemeral DB đến đúng `V_current`, so sánh và trả về `exit code = 2` nếu có drift).
-  - [ ] Viết Testcontainers integration tests cho kịch bản 0 false positive & phát hiện drift thật trên cả PostgreSQL và Oracle.
+### 3.1. Các đầu việc cần làm
+- [ ] Cấu hình **SQLFluff** (`lint/.sqlfluff-postgres`, `lint/.sqlfluff-oracle`).
+- [ ] Bổ sung **Destructive SQL Guard** vào lệnh `validate` (cảnh báo/chặn `DROP TABLE`, `TRUNCATE`, `DROP COLUMN` nếu thiếu annotation `-- @allow-destructive: <ticket>`).
+- [ ] Viết **`Jenkinsfile`** (Declarative Pipeline chạy trên **Docker-in-Docker**, cấp connection string qua **Jenkins Credentials**):
+  - **PR Validation**: SQLFluff Lint → `validate` → Ephemeral DB Dry-Run & Idempotency (song song PG + Oracle).
+  - **Main Build & Promote**: Build & Push 1 immutable Docker image (`<registry>/auto-migration:<git-sha>`) → Promote tuần tự `dev` → `staging` → `uat` (approval) → `prod` (approval), kèm `drift-check` trước mỗi môi trường và archive `drift-report.md`.
+- [ ] Viết **`README.md`** hướng dẫn vận hành local, quy trình xử lý Drift và danh sách Jenkins Credential IDs.
 
-### Phase 3: SQL Linting, Safety Gates & Jenkins CI/CD
-- **Mục tiêu**: Tự động hóa kiểm soát chất lượng & triển khai Trunk-based trên Jenkins (DinD + Jenkins Credentials).
-- **Các đầu việc cần làm**:
-  - [ ] Cấu hình SQLFluff (`lint/.sqlfluff-postgres`, `lint/.sqlfluff-oracle`).
-  - [ ] Bổ sung Destructive SQL Guard vào `validate` (cảnh báo/chặn `DROP TABLE`, `TRUNCATE`, `DROP COLUMN` nếu thiếu `-- @allow-destructive: ...`).
-  - [ ] Viết `Jenkinsfile` (PR lint + parallel DinD ephemeral dry-run -> Build & Push immutable Docker image -> Promote `dev` -> `staging` -> `uat` [approval] -> `prod` [approval], kèm `drift-check` trước mỗi môi trường và `withCredentials`).
-  - [ ] Viết `README.md` hướng dẫn vận hành local, xử lý drift và danh sách Jenkins Credential IDs.
+### 3.2. Hướng dẫn Test Phase 3 (Dự kiến sau khi hoàn tất)
+1. **Test SQLFluff Lint bằng Docker**: Chạy container `sqlfluff/sqlfluff` kiểm tra `migrations/postgres` và `migrations/oracle` → 0 lỗi.
+2. **Test Destructive Guard**: Thêm tạm câu lệnh `DROP TABLE ...;` không có annotation `-- @allow-destructive:` → chạy `automigrate validate` → kỳ vọng fail (`exit code = 1`).
+3. **End-to-End Local Pipeline Simulation**: Build Docker image mới nhất → chạy nối tiếp chuỗi lệnh `validate` → `drift-check` (với container Ephemeral trắng) → `migrate` bằng chính Docker image đó cho cả PostgreSQL và Oracle.
+
+---
+
+## 4. Giải thích thuật ngữ (Glossary)
+
+| Thuật ngữ | Giải thích ngắn gọn |
+| :--- | :--- |
+| **Target DB** | Database thật, tồn tại lâu dài của từng môi trường (`dev`, `staging`, `uat`, `prod`) đang lưu dữ liệu và phục vụ ứng dụng. |
+| **Ephemeral DB** | Database **trắng tinh, tạm thời** được dựng nhanh bằng Docker container để chạy thử (dry-run) hoặc làm bản mẫu chuẩn so sánh trong `drift-check`, sau đó xóa bỏ ngay khi dùng xong. |
+| **Schema Drift** | Tình trạng cấu trúc (bảng, cột, kiểu dữ liệu, index, constraint, view, function/procedure...) của Target DB bị **lệch** so với cấu trúc chuẩn được định nghĩa trong Git migration scripts. |
+| **Out-of-band Change** | Thay đổi cấu trúc DB được thực hiện **bằng tay ngoài luồng CI/CD** (VD: DBA/Dev chạy trực tiếp `ALTER TABLE` trên DB thật mà không commit file migration vào Git) — đây là nguyên nhân chính gây ra Schema Drift. |
+| **Versioned SQL (`V*`)** | Script migration gắn số phiên bản (`V001__...sql`), chỉ chạy **duy nhất 1 lần** theo thứ tự tăng dần và mang tính **bất biến** sau khi đã áp dụng. |
+| **Repeatable SQL (`R__*`)** | Script không gắn số phiên bản (`R__01_...sql`), thường dùng cho View, Function, Stored Procedure, Trigger (`CREATE OR REPLACE ...`); tự động chạy lại mỗi khi nội dung (checksum) thay đổi. |
+| **Idempotency** | Tính chất chạy lại nhiều lần cùng một bộ migration trên cùng một DB mà không gây lỗi và không tạo thay đổi dư thừa (lần chạy thứ 2 trở đi có 0 script chạy lại nếu không có gì thay đổi). |
+| **Immutability & SHA-256 Checksum** | Cơ chế lưu mã băm SHA-256 của từng file SQL vào bảng `schema_migration_history` để đảm bảo không ai lén sửa các file `V*` đã chạy trước đó. |
+| **Greenfield vs Brownfield DB** | **Greenfield** là DB tạo mới hoàn toàn từ đầu bằng tool migration. **Brownfield** (Legacy) là DB đã tồn tại sẵn bảng và dữ liệu từ trước khi áp dụng tool migration. |
+| **Baseline** | Thao tác đánh dấu phiên bản khởi điểm (`V001`) vào bảng `schema_migration_history` trên một **Brownfield DB** mà không chạy lại câu lệnh `CREATE TABLE`, giúp đưa DB cũ vào quy trình quản lý & `drift-check`. |
+| **Trunk-based & Immutable Image** | Mô hình CI/CD chỉ build **1 Docker image duy nhất** (đóng gói sẵn code + SQL scripts, gắn tag theo Git commit SHA) từ nhánh `main`, rồi promote đúng image đó qua lần lượt `dev -> staging -> uat -> prod` để đảm bảo mọi môi trường chạy cùng 1 bản chính xác. |
+| **Docker-in-Docker (DinD)** | Khả năng cho phép Jenkins agent (vốn chạy trong container) khởi chạy các Docker container con (như Ephemeral DB `postgres:17-alpine`, `gvenzl/oracle-free`, SQLFluff) ngay trong quá trình chạy pipeline. |
