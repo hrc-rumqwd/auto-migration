@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("AutoMigration.Tests")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+ae87a533a1180370bad45fe60824321a73fbee6f")]
 [assembly: System.Reflection.AssemblyProductAttribute("AutoMigration.Tests")]
 [assembly: System.Reflection.AssemblyTitleAttribute("AutoMigration.Tests")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

@@ -1,0 +1,29 @@
+[sqlfluff]
+dialect = postgres
+templater = raw
+sql_file_exts = .sql
+max_line_length = 160
+# Skip large pg_dump seed files (>20KB) to keep CI lint fast
+#large_file_skip_byte_limit = 20000
+large_file_skip_byte_limit = 500000
+exclude_rules = layout.indent,layout.spacing,layout.long_lines,layout.start_of_file,layout.end_of_file,layout.cte_newline,layout.select_targets,aliasing.length,aliasing.unused,ambiguous.column_count,structure.column_order,convention.terminator,convention.select_trailing_comma,references.quoting,capitalisation.literals
+
+[sqlfluff:indentation]
+tab_space_size = 4
+indent_unit = space
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = consistent
+
+[sqlfluff:rules:capitalisation.identifiers]
+extended_capitalisation_policy = consistent
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = consistent
+
+# Check capital value, nếu bất kỳ 1 data nào là uppercase, thì các data phía sau đều phải theo uppercase. Ví dụ: NULL, TRUE, FALSE, hoặc null, true, false
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = consistent
+
+[sqlfluff:rules:capitalisation.types]
+extended_capitalisation_policy = consistent

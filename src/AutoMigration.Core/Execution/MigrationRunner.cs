@@ -2,6 +2,7 @@ using System.Diagnostics;
 using AutoMigration.Core.Discovery;
 using AutoMigration.Core.Journal;
 using AutoMigration.Core.Models;
+using AutoMigration.Core.Validation;
 using DbUp;
 using DbUp.Builder;
 using DbUp.Engine;
@@ -35,9 +36,25 @@ public sealed class MigrationRunner
 {
     private readonly FileSystemScriptProvider _scriptProvider = new();
 
-    public ScriptDiscoveryResult ValidateScripts(string scriptsPath, string? targetVersion = null)
+    public ScriptDiscoveryResult ValidateScripts(string scriptsPath, string? targetVersion = null, bool checkSafety = true)
     {
-        return _scriptProvider.Discover(scriptsPath, targetVersion);
+        var discovery = _scriptProvider.Discover(scriptsPath, targetVersion);
+        if (!checkSafety || discovery.Scripts.Count == 0)
+        {
+            return discovery;
+        }
+
+        var safety = DestructiveSqlGuard.Check(discovery.Scripts);
+        if (safety.IsSafe)
+        {
+            return discovery;
+        }
+
+        var combinedErrors = discovery.Errors
+            .Concat(safety.Violations.Select(v => v.Message))
+            .ToList();
+
+        return new ScriptDiscoveryResult(discovery.Scripts, combinedErrors);
     }
 
     public MigrationStatusResult GetStatus(MigrationOptions options)

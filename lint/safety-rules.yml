@@ -1,0 +1,33 @@
+# AutoMigration Destructive SQL Safety Rules
+# Enforced by `AutoMigration.Cli validate` (and `AutoMigration.Core.Validation.DestructiveSqlGuard`)
+
+version: 1
+
+approval_annotation:
+  pattern: "--\\s*@allow-destructive:\\s*(?<ticket>\\S+)"
+  description: "Explicit approval annotation required in the SQL file when destructive statements are present (e.g., -- @allow-destructive: JIRA-123)."
+
+rules:
+  - id: SAFETY001
+    name: disallow-drop-table
+    severity: error
+    pattern: "\\bDROP\\s+TABLE\\b"
+    message: "DROP TABLE detected without explicit '-- @allow-destructive: <ticket>' annotation."
+
+  - id: SAFETY002
+    name: disallow-truncate
+    severity: error
+    pattern: "\\bTRUNCATE\\s+(?:TABLE\\s+)?[A-Za-z0-9_.\"]+"
+    message: "TRUNCATE detected without explicit '-- @allow-destructive: <ticket>' annotation."
+
+  - id: SAFETY003
+    name: disallow-drop-column
+    severity: error
+    pattern: "\\bALTER\\s+TABLE\\b[^;]*\\bDROP\\s+(?:COLUMN\\b|\\([^)]+\\))"
+    message: "ALTER TABLE ... DROP COLUMN detected without explicit '-- @allow-destructive: <ticket>' annotation."
+
+  - id: SAFETY004
+    name: disallow-drop-schema-or-database
+    severity: error
+    pattern: "\\bDROP\\s+(?:SCHEMA|DATABASE)\\b"
+    message: "DROP SCHEMA/DATABASE detected without explicit '-- @allow-destructive: <ticket>' annotation."
