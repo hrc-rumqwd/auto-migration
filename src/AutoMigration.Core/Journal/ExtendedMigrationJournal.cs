@@ -45,9 +45,10 @@ public sealed class ExtendedMigrationJournal : IJournal
     }
 
     public string[] GetExecutedScripts()
-    {
-        var applied = ReadAppliedRecords();
+        => GetExecutedScripts(ReadAppliedRecords());
 
+    public string[] GetExecutedScripts(IReadOnlyList<AppliedScriptRecord> applied)
+    {
         // For Versioned scripts: always skip if already recorded in journal.
         // For Repeatable scripts: skip ONLY if the recorded SHA-256 matches the current file's SHA-256.
         var skipList = new List<string>();
