@@ -1,0 +1,316 @@
+// AutoMigration Declarative Pipeline — PostgreSQL Track (Self-Contained)
+// PRs: SQLFluff Lint + Static Validate + Ephemeral PostgreSQL Dry-Run & Idempotency
+// Main/Master/Postgres: Build & Push Immutable Image -> Promote dev -> staging -> uat (approval) -> prod (approval + backup check)
+//
+// Usage:
+//   1. Direct Jenkins Script Path: jenkins/Jenkinsfile.postgres
+//   2. Automatically loaded by root Jenkinsfile router when AUTOMIG_DB_PROVIDER=postgres or branch matches postgres*
+
+def runPipeline() {
+    pipeline {
+        agent any
+
+        options {
+            timestamps()
+            disableConcurrentBuilds()
+            buildDiscarder(logRotator(numToKeepStr: '30'))
+        }
+
+        environment {
+            DOCKER_REGISTRY = "${env.AUTOMIG_REGISTRY ?: 'registry.internal/platform'}"
+            IMAGE_NAME      = 'auto-migration'
+            GIT_SHORT_SHA   = "${env.GIT_COMMIT ? env.GIT_COMMIT.take(12) : env.BUILD_NUMBER}"
+            IMMUTABLE_IMAGE = "${DOCKER_REGISTRY}/${IMAGE_NAME}:${GIT_SHORT_SHA}"
+            POSTGRES_IMAGE  = 'postgres:17-alpine'
+            SQLFLUFF_IMAGE  = 'sqlfluff/sqlfluff:3.3.1'
+        }
+
+        stages {
+            stage('SQL Lint & Static Validate (PostgreSQL)') {
+                steps {
+                    script {
+                        echo '=== [1/2] SQLFluff Lint (PostgreSQL) ==='
+                        runSqlFluff('lint/.sqlfluff-postgres', 'migrations/postgres')
+
+                        sh '''
+                            set -euo pipefail
+                            echo "=== [2/2] Build Candidate Image & Run Destructive SQL Guard (PostgreSQL) ==="
+                            docker build -t "${IMMUTABLE_IMAGE}" .
+                            docker run --rm "${IMMUTABLE_IMAGE}" validate --scripts-path /app/migrations/postgres
+                        '''
+                    }
+                }
+            }
+
+            stage('Ephemeral DB Dry-Run & Idempotency (PostgreSQL)') {
+                when {
+                    changeRequest()
+                }
+                steps {
+                    runEphemeralDryRun("${env.IMMUTABLE_IMAGE}")
+                }
+            }
+
+            stage('Push Immutable Image') {
+                when {
+                    allOf {
+                        anyOf {
+                            branch 'main'
+                            branch 'master'
+                            branch 'postgres'
+                        }
+                        expression { return env.AUTOMIG_REGISTRY?.trim() }
+                    }
+                }
+                steps {
+                    script {
+                        if (env.DOCKER_REGISTRY.startsWith('localhost:') || env.DOCKER_REGISTRY.startsWith('127.0.0.1:')) {
+                            sh 'docker push "${IMMUTABLE_IMAGE}"'
+                        } else {
+                            withCredentials([usernamePassword(
+                                credentialsId: 'docker-registry-creds',
+                                usernameVariable: 'REGISTRY_USER',
+                                passwordVariable: 'REGISTRY_PASS'
+                            )]) {
+                                sh '''
+                                    set -euo pipefail
+                                    echo "${REGISTRY_PASS}" | docker login "${DOCKER_REGISTRY}" -u "${REGISTRY_USER}" --password-stdin
+                                    docker push "${IMMUTABLE_IMAGE}"
+                                '''
+                            }
+                        }
+                    }
+                }
+            }
+
+            stage('Deploy Dev (PostgreSQL)') {
+                when {
+                    anyOf {
+                        branch 'main'
+                        branch 'master'
+                        branch 'postgres'
+                    }
+                }
+                steps {
+                    tryDeployPostgres('dev', 'db-conn-postgres-dev', "${env.IMMUTABLE_IMAGE}")
+                }
+            }
+
+            stage('Deploy Staging (PostgreSQL)') {
+                when {
+                    anyOf {
+                        branch 'main'
+                        branch 'master'
+                        branch 'postgres'
+                    }
+                }
+                steps {
+                    tryDeployPostgres('staging', 'db-conn-postgres-staging', "${env.IMMUTABLE_IMAGE}")
+                }
+            }
+
+            stage('Deploy UAT (PostgreSQL)') {
+                when {
+                    anyOf {
+                        branch 'main'
+                        branch 'master'
+                        branch 'postgres'
+                    }
+                }
+                steps {
+                    script {
+                        if (!hasCredential('db-conn-postgres-uat')) {
+                            echo '[SKIP] Credential db-conn-postgres-uat is not configured — skipping UAT (PostgreSQL).'
+                            return
+                        }
+                        input message: 'Approve PostgreSQL database migration deployment to UAT?', ok: 'Deploy UAT'
+                        tryDeployPostgres('uat', 'db-conn-postgres-uat', "${env.IMMUTABLE_IMAGE}")
+                    }
+                }
+            }
+
+            stage('Deploy Prod (PostgreSQL)') {
+                when {
+                    anyOf {
+                        branch 'main'
+                        branch 'master'
+                        branch 'postgres'
+                    }
+                }
+                steps {
+                    script {
+                        if (!hasCredential('db-conn-postgres-prod')) {
+                            echo '[SKIP] Credential db-conn-postgres-prod is not configured — skipping Prod (PostgreSQL).'
+                            return
+                        }
+                        def approval = input(
+                            message: 'Approve PostgreSQL database migration deployment to PRODUCTION?',
+                            ok: 'Deploy Prod',
+                            parameters: [
+                                booleanParam(
+                                    name: 'BACKUP_CONFIRMED',
+                                    defaultValue: false,
+                                    description: 'Confirm that pre-deployment PostgreSQL backup has been completed and verified'
+                                )
+                            ]
+                        )
+                        if (!approval) {
+                            error('Production deployment aborted: BACKUP_CONFIRMED checkbox must be checked.')
+                        }
+                        tryDeployPostgres('prod', 'db-conn-postgres-prod', "${env.IMMUTABLE_IMAGE}")
+                    }
+                }
+            }
+        }
+
+        post {
+            always {
+                sh 'docker image prune -f --filter "until=24h" || true'
+            }
+        }
+    }
+}
+
+def runEphemeralDryRun(String imageRef) {
+    def suffix = "postgres-${env.BUILD_NUMBER}"
+    def netName = "automig-pr-${suffix}"
+    def dbHost = "automig-ephem-${suffix}"
+
+    try {
+        sh """
+            set -euo pipefail
+            docker network create "${netName}"
+            docker run -d --name "${dbHost}" --network "${netName}" \
+                -e POSTGRES_USER=appuser -e POSTGRES_PASSWORD=apppass -e POSTGRES_DB=ephemeraldb \
+                "${env.POSTGRES_IMAGE}"
+
+            for i in \$(seq 1 30); do
+                if docker exec "${dbHost}" pg_isready -U appuser -d ephemeraldb >/dev/null 2>&1; then
+                    break
+                fi
+                sleep 2
+            done
+
+            CONN="Host=${dbHost};Port=5432;Database=ephemeraldb;Username=appuser;Password=apppass"
+            docker run --rm --network "${netName}" -e AUTOMIGRATION_CONNECTION_STRING="\${CONN}" "${imageRef}" \
+                migrate --provider postgres --scripts-path /app/migrations/postgres --applied-by "jenkins-pr-${env.BUILD_NUMBER}"
+
+            echo "=== Verifying Idempotency (2nd run must execute 0 scripts) ==="
+            OUT=\$(docker run --rm --network "${netName}" -e AUTOMIGRATION_CONNECTION_STRING="\${CONN}" "${imageRef}" \
+                migrate --provider postgres --scripts-path /app/migrations/postgres --applied-by "jenkins-pr-${env.BUILD_NUMBER}")
+            echo "\${OUT}"
+            echo "\${OUT}" | grep -q "Executed 0 script(s)"
+        """
+    } finally {
+        sh """
+            docker rm -f "${dbHost}" >/dev/null 2>&1 || true
+            docker network rm "${netName}" >/dev/null 2>&1 || true
+        """
+    }
+}
+
+def hasCredential(String credId) {
+    try {
+        withCredentials([string(credentialsId: credId, variable: '_PROBE')]) {
+            return true
+        }
+    } catch (Exception e) {
+        if (e.getClass().getSimpleName().contains('CredentialNotFound') || e.message?.contains('Could not find credentials entry')) {
+            return false
+        }
+        throw e
+    }
+}
+
+def tryDeployPostgres(String envName, String credId, String imageRef) {
+    if (!hasCredential(credId)) {
+        echo "[SKIP] Credential '${credId}' not configured — skipping ${envName}/postgres."
+        return
+    }
+    withCredentials([string(credentialsId: credId, variable: 'TARGET_CONN')]) {
+        deployPostgres(envName, "${TARGET_CONN}", imageRef)
+    }
+}
+
+def deployPostgres(String envName, String targetConn, String imageRef) {
+    def suffix = "${envName}-postgres-${env.BUILD_NUMBER}"
+    def netName = "automig-ephem-net-${suffix}"
+    def dbHost = "automig-ephem-${suffix}"
+    def reportDir = "${env.WORKSPACE}/reports"
+    def reportFile = "drift-report-${envName}-postgres.md"
+
+    sh "mkdir -p '${reportDir}'"
+
+    try {
+        sh """
+            set -euo pipefail
+            docker network create "${netName}"
+            docker run -d --name "${dbHost}" --network "${netName}" \
+                -e POSTGRES_USER=appuser -e POSTGRES_PASSWORD=apppass -e POSTGRES_DB=ephemeraldb \
+                "${env.POSTGRES_IMAGE}"
+            for i in \$(seq 1 30); do
+                if docker exec "${dbHost}" pg_isready -U appuser -d ephemeraldb >/dev/null 2>&1; then break; fi
+                sleep 2
+            done
+        """
+        def ephemConn = "Host=${dbHost};Port=5432;Database=ephemeraldb;Username=appuser;Password=apppass"
+
+        withEnv([
+            "TARGET_CONN=${targetConn}",
+            "EPHEM_CONN=${ephemConn}"
+        ]) {
+            sh """
+                set -euo pipefail
+                echo "=== [${envName}][postgres] Running Drift Check ==="
+                DRIFT_CID=\$(docker create --network "${netName}" \
+                    -e AUTOMIGRATION_CONNECTION_STRING="\${TARGET_CONN}" \
+                    -e AUTOMIGRATION_EPHEMERAL_CONNECTION_STRING="\${EPHEM_CONN}" \
+                    "${imageRef}" drift-check \
+                        --provider "postgres" \
+                        --scripts-path "/app/migrations/postgres" \
+                        --report-path "/tmp/${reportFile}")
+                DRIFT_EXIT=0
+                docker start -a "\${DRIFT_CID}" || DRIFT_EXIT=\$?
+                docker cp "\${DRIFT_CID}:/tmp/${reportFile}" "${reportDir}/${reportFile}" >/dev/null 2>&1 || true
+                docker rm -f "\${DRIFT_CID}" >/dev/null 2>&1 || true
+                if [ "\${DRIFT_EXIT}" -ne 0 ]; then
+                    exit "\${DRIFT_EXIT}"
+                fi
+
+                echo "=== [${envName}][postgres] Executing Migration ==="
+                docker run --rm \
+                    -e AUTOMIGRATION_CONNECTION_STRING="\${TARGET_CONN}" \
+                    "${imageRef}" migrate \
+                        --provider "postgres" \
+                        --scripts-path "/app/migrations/postgres" \
+                        --applied-by "jenkins-${envName}-${env.BUILD_NUMBER}"
+            """
+        }
+    } finally {
+        archiveArtifacts artifacts: "reports/${reportFile}", allowEmptyArchive: true
+        sh """
+            docker rm -f "${dbHost}" >/dev/null 2>&1 || true
+            docker network rm "${netName}" >/dev/null 2>&1 || true
+        """
+    }
+}
+
+def runSqlFluff(String configRelPath, String targetRelPath, String extraFlags = '') {
+    // Use docker create + docker cp (only lint/ & migrations/) instead of -v "${WORKSPACE}:/work"
+    // so Jenkins with docker.sock works without host-path mapping or copying .git/bin/obj.
+    sh """
+        set -euo pipefail
+        CID=\$(docker create -w /work "${env.SQLFLUFF_IMAGE}" \
+            lint ${extraFlags} --config "/work/${configRelPath}" "/work/${targetRelPath}")
+        trap 'docker rm -f "\${CID}" >/dev/null 2>&1 || true' EXIT
+        docker cp "${env.WORKSPACE}/lint" "\${CID}:/work/lint"
+        docker cp "${env.WORKSPACE}/migrations" "\${CID}:/work/migrations"
+        docker start -a "\${CID}"
+    """
+}
+
+if (env._AUTOMIG_ROUTER_MODE != '1') {
+    runPipeline()
+}
+
+return this

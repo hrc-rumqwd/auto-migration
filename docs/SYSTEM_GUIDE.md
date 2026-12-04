@@ -72,11 +72,15 @@ auto-migration/
 │   ├── .sqlfluff-postgres           # Cấu hình SQLFluff cho PostgreSQL
 │   ├── .sqlfluff-oracle             # Cấu hình SQLFluff cho Oracle
 │   └── safety-rules.yml             # Tài liệu mô tả 4 rule của DestructiveSqlGuard
+├── jenkins/
+│   ├── Jenkinsfile.postgres         # Pipeline độc lập chỉ chạy PostgreSQL
+│   ├── Jenkinsfile.oracle           # Pipeline độc lập chỉ chạy Oracle
+│   └── Jenkinsfile.all              # Pipeline độc lập chạy song song cả PostgreSQL + Oracle
 ├── scripts/
 │   └── get-hash.ps1                 # Script PowerShell tính SHA-256 chuẩn hóa cho file SQL
 ├── Dockerfile                       # Build multi-stage image chứa CLI và toàn bộ migrations/
 ├── docker-compose.local.yml         # Khởi chạy PostgreSQL 17 và Oracle 23 Free tại local
-└── Jenkinsfile                      # Pipeline CI/CD Trunk-Based trên Jenkins DinD
+└── Jenkinsfile                      # Root Router tự động chọn jenkins/Jenkinsfile.<db> theo config/branch
 ```
 
 ---
@@ -189,14 +193,19 @@ Thư mục `lint/` chứa sẵn cấu hình SQLFluff cho từng dialect:
   - `automig-postgres-local`: `postgres:17-alpine`, port `5432`, user `appuser`, password `apppass`, database `appdb`.
   - `automig-oracle-local`: `gvenzl/oracle-free:23-slim-faststart`, port `1521`, user `appuser`, password `apppass`, service `FREEPDB1`.
 
-### 3.8. Pipeline CI/CD trên Jenkins (`Jenkinsfile`)
+### 3.8. Pipeline CI/CD trên Jenkins (`Jenkinsfile` & `jenkins/`)
 
-Pipeline triển khai quy trình **Trunk-Based + Immutable Image** chạy trên agent có Docker daemon (`docker.sock`):
+Pipeline triển khai quy trình **Trunk-Based + Immutable Image** chạy trên agent có Docker daemon (`docker.sock`), được tổ chức thành 3 file độc lập (self-contained) trong `jenkins/` và 1 file `Jenkinsfile` ở thư mục gốc làm Router:
+
+- `Jenkinsfile` (root): Tự động chọn file pipeline tương ứng theo thứ tự ưu tiên `AUTOMIG_DB_PROVIDER` → tên nhánh (`CHANGE_TARGET`, `CHANGE_BRANCH`, `BRANCH_NAME`) → mặc định `jenkins/Jenkinsfile.all`.
+- `jenkins/Jenkinsfile.postgres`: Chỉ lint/validate/dry-run/deploy **PostgreSQL** (deploy trên nhánh `main`, `master`, `postgres`).
+- `jenkins/Jenkinsfile.oracle`: Chỉ lint/validate/dry-run/deploy **Oracle** (deploy trên nhánh `main`, `master`, `oracle`).
+- `jenkins/Jenkinsfile.all`: Chạy song song cả **PostgreSQL + Oracle** (deploy trên nhánh `main`, `master`).
 
 | Nhánh kích hoạt | Các stage thực thi | Hành vi chính |
 | :--- | :--- | :--- |
-| **Pull Request / Merge Request** | 1. `SQL Lint & Static Validate`<br>2. `Ephemeral DB Dry-Run & Idempotency` | Chạy SQLFluff (PostgreSQL + Oracle), build image ứng viên, chạy `validate`. Sau đó tạo song song 2 container DB tạm (PostgreSQL + Oracle), chạy `migrate` lần 1, rồi chạy `migrate` lần 2 và xác nhận output chứa `Executed 0 script(s)`. |
-| **`main` / `master`** | 1. `SQL Lint & Static Validate`<br>2. `Push Immutable Image`<br>3. `Deploy Dev` -> `Deploy Staging` -> `Deploy UAT` -> `Deploy Prod` | Push image `<registry>/auto-migration:<12-char-sha>` (nếu đặt biến `AUTOMIG_REGISTRY`). Ở mỗi môi trường, tạo Ephemeral DB chạy `drift-check` (lưu artifact `reports/drift-report-<env>-<provider>.md`), nếu không drift (exit `0`) mới chạy `migrate`. |
+| **Pull Request / Merge Request** | 1. `SQL Lint & Static Validate`<br>2. `Ephemeral DB Dry-Run & Idempotency` | Chạy SQLFluff, build image ứng viên, chạy `validate`. Sau đó tạo container DB tạm theo provider tương ứng, chạy `migrate` lần 1, rồi chạy `migrate` lần 2 và xác nhận output chứa `Executed 0 script(s)`. |
+| **`main` / `master` (và `postgres`/`oracle` ở file riêng)** | 1. `SQL Lint & Static Validate`<br>2. `Push Immutable Image`<br>3. `Deploy Dev` -> `Deploy Staging` -> `Deploy UAT` -> `Deploy Prod` | Push image `<registry>/auto-migration:<12-char-sha>` (nếu đặt biến `AUTOMIG_REGISTRY`). Ở mỗi môi trường, tạo Ephemeral DB chạy `drift-check` (lưu artifact `reports/drift-report-<env>-<provider>.md`), nếu không drift (exit `0`) mới chạy `migrate`. |
 
 Các cơ chế tích hợp sẵn trong `Jenkinsfile`:
 
@@ -411,6 +420,7 @@ Vào **Manage Jenkins > System > Global properties > Environment variables** (ho
 | Biến môi trường | Bắt buộc | Mặc định trong `Jenkinsfile` | Mô tả |
 | :--- | :--- | :--- | :--- |
 | `AUTOMIG_REGISTRY` | Không | `registry.internal/platform` | Tiền tố Docker Registry dùng cho `IMMUTABLE_IMAGE`. Nếu không đặt biến môi trường `AUTOMIG_REGISTRY`, stage `Push Immutable Image` sẽ được bỏ qua và pipeline dùng image build cục bộ trên agent. |
+| `AUTOMIG_DB_PROVIDER` | Không | *(suy ra từ tên nhánh, mặc định `all`)* | Ép Root `Jenkinsfile` chạy track tương ứng: `postgres` (`pg`), `oracle` (`ora`), hoặc `all` (`both`). |
 
 Kiểm tra các hằng số image trong block `environment` của `Jenkinsfile` để đảm bảo khớp phiên bản DB của tổ chức:
 
@@ -428,7 +438,9 @@ SQLFLUFF_IMAGE = 'sqlfluff/sqlfluff:3.3.1'
 1. Chọn **New Item > Multibranch Pipeline**.
 2. Cấu hình **Branch Sources** trỏ tới Git repository chứa `Jenkinsfile`.
 3. Bật khám phá nhánh (`Discover branches`) và khám phá Pull Request / Merge Request (để kích hoạt stage `Ephemeral DB Dry-Run & Idempotency` trên PR).
-4. Đặt **Build Configuration** là `by Jenkinsfile`, **Script Path** là `Jenkinsfile`.
+4. Đặt **Build Configuration** là `by Jenkinsfile`:
+   - Đặt **Script Path** là `Jenkinsfile` nếu muốn dùng **Root Router** (tự động chọn DB theo `AUTOMIG_DB_PROVIDER` hoặc tên nhánh `postgres*` / `oracle*`).
+   - Hoặc đặt **Script Path** trực tiếp là `jenkins/Jenkinsfile.postgres` / `jenkins/Jenkinsfile.oracle` nếu job chỉ phục vụ cố định 1 loại DB.
 5. Lưu và chạy **Scan Multibranch Pipeline Now**.
 
 ### 5.6. Bước 5: Tích hợp vào hệ thống DB có sẵn (Brownfield Onboarding)

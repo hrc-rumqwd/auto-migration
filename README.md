@@ -135,12 +135,28 @@ docker run --rm auto-migration:local validate --scripts-path /app/migrations/ora
 
 ---
 
-## 6. Jenkins CI/CD Pipeline (`Jenkinsfile`)
+## 6. Jenkins CI/CD Pipeline (`Jenkinsfile` & `jenkins/`)
 
-The pipeline implements a **Trunk-based + Immutable Image** workflow on Docker-in-Docker (DinD) agents:
+The pipeline implements a **Trunk-based + Immutable Image** workflow on Docker-in-Docker (DinD) agents with dedicated, self-contained Jenkinsfiles per database provider:
 
-- **Pull Requests**: `SQLFluff Lint` → `Static Validate + Safety Guard` → Parallel `Ephemeral DB Dry-Run & Idempotency` (PostgreSQL & Oracle).
-- **Main / Master**: Build & push `<registry>/auto-migration:<git-sha>` → Promote sequentially through `dev` → `staging` → `uat` (Manual Approval) → `prod` (Manual Approval + Backup Confirmation checkbox). Each environment runs `drift-check` (archiving `drift-report-*.md`) before `migrate`.
+| File | Scope | Deploy Branches |
+| :--- | :--- | :--- |
+| `Jenkinsfile` (root) | Automatic router — selects the matching file in `jenkins/` by `AUTOMIG_DB_PROVIDER` or branch name | Delegated to target file |
+| `jenkins/Jenkinsfile.postgres` | **PostgreSQL only** (self-contained, can be used directly as Jenkins Script Path) | `main`, `master`, `postgres` |
+| `jenkins/Jenkinsfile.oracle` | **Oracle only** (self-contained, can be used directly as Jenkins Script Path) | `main`, `master`, `oracle` |
+| `jenkins/Jenkinsfile.all` | **Dual-track PostgreSQL + Oracle** (self-contained, default fallback) | `main`, `master` |
+
+- **Pull Requests**: `SQLFluff Lint` → `Static Validate + Safety Guard` → `Ephemeral DB Dry-Run & Idempotency`.
+- **Main / Master / Provider Branch**: Build & push `<registry>/auto-migration:<git-sha>` → Promote sequentially through `dev` → `staging` → `uat` (Manual Approval) → `prod` (Manual Approval + Backup Confirmation checkbox). Each environment runs `drift-check` (archiving `drift-report-*.md`) before `migrate`.
+
+### Selecting a Database Track in Jenkins
+
+You can choose the target database track in **either** of two ways:
+
+1. **Keep Script Path = `Jenkinsfile` (Root Router)**:
+   - Set Jenkins environment variable `AUTOMIG_DB_PROVIDER` to `postgres`, `oracle`, or `all` (highest priority), **or**
+   - Use branch naming conventions: `postgres`, `postgres/*`, `pg/*`, `*-postgres` → `jenkins/Jenkinsfile.postgres`; `oracle`, `oracle/*`, `ora/*`, `*-oracle` → `jenkins/Jenkinsfile.oracle`; other branches (`main`, `master`) → `jenkins/Jenkinsfile.all`.
+2. **Direct Script Path**: Point a Jenkins Pipeline / Multibranch job's **Script Path** directly to `jenkins/Jenkinsfile.postgres`, `jenkins/Jenkinsfile.oracle`, or `jenkins/Jenkinsfile.all`.
 
 ### Required Jenkins Credentials
 
@@ -158,6 +174,7 @@ Configure the following credentials in **Manage Jenkins → Credentials** before
 | `db-conn-postgres-prod`    | Secret text            | Target PostgreSQL connection string for **Prod**             |
 | `db-conn-oracle-prod`      | Secret text            | Target Oracle connection string for **Prod**                 |
 
-Optional Jenkins global environment variable:
+Optional Jenkins global/folder environment variables:
 
 - `AUTOMIG_REGISTRY`: Container registry prefix (defaults to `registry.internal/platform`).
+- `AUTOMIG_DB_PROVIDER`: Forces the root `Jenkinsfile` router to load a specific track (`postgres`, `oracle`, or `all`/`both`).
