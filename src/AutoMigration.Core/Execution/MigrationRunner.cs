@@ -75,7 +75,7 @@ public sealed class MigrationRunner
 
         var applied = journal.ReadAppliedRecords();
         var immutabilityErrors = ExtendedMigrationJournal.VerifyImmutability(discovery.Scripts, applied);
-        var skipSet = new HashSet<string>(journal.GetExecutedScripts(), StringComparer.OrdinalIgnoreCase);
+        var skipSet = new HashSet<string>(journal.GetExecutedScripts(applied), StringComparer.OrdinalIgnoreCase);
         var pending = discovery.Scripts.Where(s => !skipSet.Contains(s.ScriptName)).ToList();
 
         return new MigrationStatusResult(
