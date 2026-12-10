@@ -195,22 +195,25 @@ Thư mục `lint/` chứa sẵn cấu hình SQLFluff cho từng dialect:
 
 ### 3.8. Pipeline CI/CD trên Jenkins (`Jenkinsfile` & `jenkins/`)
 
-Pipeline triển khai quy trình **Trunk-Based + Immutable Image** chạy trên agent có Docker daemon (`docker.sock`), được tổ chức thành 3 file độc lập (self-contained) trong `jenkins/` và 1 file `Jenkinsfile` ở thư mục gốc làm Router:
+Pipeline triển khai quy trình **Branch-per-Environment + Immutable Image** chạy trên agent có Docker daemon (`docker.sock`), được tổ chức thành 3 file độc lập (self-contained) trong `jenkins/` và 1 file `Jenkinsfile` ở thư mục gốc làm Router:
 
 - `Jenkinsfile` (root): Tự động chọn file pipeline tương ứng theo thứ tự ưu tiên `AUTOMIG_DB_PROVIDER` → tên nhánh (`CHANGE_TARGET`, `CHANGE_BRANCH`, `BRANCH_NAME`) → mặc định `jenkins/Jenkinsfile.all`.
-- `jenkins/Jenkinsfile.postgres`: Chỉ lint/validate/dry-run/deploy **PostgreSQL** (deploy trên nhánh `main`, `master`, `postgres`).
-- `jenkins/Jenkinsfile.oracle`: Chỉ lint/validate/dry-run/deploy **Oracle** (deploy trên nhánh `main`, `master`, `oracle`).
-- `jenkins/Jenkinsfile.all`: Chạy song song cả **PostgreSQL + Oracle** (deploy trên nhánh `main`, `master`).
+- `jenkins/Jenkinsfile.postgres`: Chỉ lint/validate/dry-run/deploy **PostgreSQL**.
+- `jenkins/Jenkinsfile.oracle`: Chỉ lint/validate/dry-run/deploy **Oracle**.
+- `jenkins/Jenkinsfile.all`: Chạy song song cả **PostgreSQL + Oracle** (tự động `[SKIP]` provider chưa cấu hình credential).
 
 | Nhánh kích hoạt | Các stage thực thi | Hành vi chính |
 | :--- | :--- | :--- |
 | **Pull Request / Merge Request** | 1. `SQL Lint & Static Validate`<br>2. `Ephemeral DB Dry-Run & Idempotency` | Chạy SQLFluff, build image ứng viên, chạy `validate`. Sau đó tạo container DB tạm theo provider tương ứng, chạy `migrate` lần 1, rồi chạy `migrate` lần 2 và xác nhận output chứa `Executed 0 script(s)`. |
-| **`main` / `master` (và `postgres`/`oracle` ở file riêng)** | 1. `SQL Lint & Static Validate`<br>2. `Push Immutable Image`<br>3. `Deploy Dev` -> `Deploy Staging` -> `Deploy UAT` -> `Deploy Prod` | Push image `<registry>/auto-migration:<12-char-sha>` (nếu đặt biến `AUTOMIG_REGISTRY`). Ở mỗi môi trường, tạo Ephemeral DB chạy `drift-check` (lưu artifact `reports/drift-report-<env>-<provider>.md`), nếu không drift (exit `0`) mới chạy `migrate`. |
+| **`dev` / `develop`** | 1. `SQL Lint & Static Validate`<br>2. `Push Immutable Image` (nếu có registry)<br>3. `Deploy DEV` | Chạy tự động (không cần duyệt) `drift-check` + `migrate` với credential `db-conn-*-dev`. |
+| **`staging` / `stage`** | 1. `SQL Lint & Static Validate`<br>2. `Push Immutable Image`<br>3. `Deploy STAGING` | Chờ **Manual Approval** (timeout 7 ngày), sau đó chạy `drift-check` + `migrate` với credential `db-conn-*-staging`. |
+| **`uat`** | 1. `SQL Lint & Static Validate`<br>2. `Push Immutable Image`<br>3. `Deploy UAT` | Chờ **Manual Approval** (timeout 7 ngày), sau đó chạy `drift-check` + `migrate` với credential `db-conn-*-uat`. |
+| **`prod` / `production` / `main` / `master`** | 1. `SQL Lint & Static Validate`<br>2. `Push Immutable Image`<br>3. `Deploy PROD` | Chờ **Manual Approval + tích chọn `BACKUP_CONFIRMED`** (timeout 7 ngày), sau đó chạy `drift-check` + `migrate` với credential `db-conn-*-prod`. |
 
 Các cơ chế tích hợp sẵn trong `Jenkinsfile`:
 
-- **Cổng duyệt thủ công (Manual Approval)**: `Deploy UAT` yêu cầu nhấn duyệt; `Deploy Prod` yêu cầu nhấn duyệt kèm tick xác nhận `BACKUP_CONFIRMED`.
-- **Tự động bỏ qua provider chưa cấu hình**: Hàm `hasCredential` kiểm tra credential trước khi chạy; nếu môi trường chưa có credential cho Oracle hoặc PostgreSQL, nhánh đó sẽ tự ghi log `[SKIP]` thay vì làm fail toàn bộ pipeline.
+- **Cổng duyệt thủ công (Manual Approval)**: `Deploy STAGING` và `Deploy UAT` yêu cầu nhấn duyệt; `Deploy PROD` yêu cầu nhấn duyệt kèm tick xác nhận `BACKUP_CONFIRMED` (đều có giới hạn `timeout` 7 ngày).
+- **Tự động bỏ qua provider chưa cấu hình**: Hàm `hasCredential` kiểm tra credential trước khi chạy (và trước cả bước `input`); nếu môi trường chưa có credential cho Oracle hoặc PostgreSQL, nhánh đó sẽ tự ghi log `[SKIP]` thay vì làm fail hoặc treo chờ duyệt.
 - **Tương thích Docker-in-Docker (`docker.sock`)**: Bước SQLFluff và bước lấy file drift report dùng `docker create` + `docker cp` thay vì bind mount `-v "${WORKSPACE}:/work"`, tránh lỗi lệch đường dẫn host trên Jenkins container.
 - **Dọn dẹp tự động**: Luôn xóa ephemeral container và Docker network trong block `finally`, và chạy `docker image prune -f --filter "until=24h"` sau mỗi build.
 

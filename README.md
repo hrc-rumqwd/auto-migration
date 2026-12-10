@@ -137,17 +137,22 @@ docker run --rm auto-migration:local validate --scripts-path /app/migrations/ora
 
 ## 6. Jenkins CI/CD Pipeline (`Jenkinsfile` & `jenkins/`)
 
-The pipeline implements a **Trunk-based + Immutable Image** workflow on Docker-in-Docker (DinD) agents with dedicated, self-contained Jenkinsfiles per database provider:
+The pipeline implements a **Branch-per-Environment + Immutable Image** workflow on Docker-in-Docker (DinD) agents with dedicated, self-contained Jenkinsfiles per database provider:
 
 | File | Scope | Deploy Branches |
 | :--- | :--- | :--- |
 | `Jenkinsfile` (root) | Automatic router — selects the matching file in `jenkins/` by `AUTOMIG_DB_PROVIDER` or branch name | Delegated to target file |
-| `jenkins/Jenkinsfile.postgres` | **PostgreSQL only** (self-contained, can be used directly as Jenkins Script Path) | `main`, `master`, `postgres` |
-| `jenkins/Jenkinsfile.oracle` | **Oracle only** (self-contained, can be used directly as Jenkins Script Path) | `main`, `master`, `oracle` |
-| `jenkins/Jenkinsfile.all` | **Dual-track PostgreSQL + Oracle** (self-contained, default fallback) | `main`, `master` |
+| `jenkins/Jenkinsfile.postgres` | **PostgreSQL only** (self-contained, can be used directly as Jenkins Script Path) | `dev`/`develop`, `staging`/`stage`, `uat`, `prod`/`production`/`main`/`master` |
+| `jenkins/Jenkinsfile.oracle` | **Oracle only** (self-contained, can be used directly as Jenkins Script Path) | `dev`/`develop`, `staging`/`stage`, `uat`, `prod`/`production`/`main`/`master` |
+| `jenkins/Jenkinsfile.all` | **Dual-track PostgreSQL + Oracle** (self-contained, default fallback) | `dev`/`develop`, `staging`/`stage`, `uat`, `prod`/`production`/`main`/`master` |
 
 - **Pull Requests**: `SQLFluff Lint` → `Static Validate + Safety Guard` → `Ephemeral DB Dry-Run & Idempotency`.
-- **Main / Master / Provider Branch**: Build & push `<registry>/auto-migration:<git-sha>` → Promote sequentially through `dev` → `staging` → `uat` (Manual Approval) → `prod` (Manual Approval + Backup Confirmation checkbox). Each environment runs `drift-check` (archiving `drift-report-*.md`) before `migrate`.
+- **Environment Branches (Branch-per-Environment)**: Build & push `<registry>/auto-migration:<git-sha>` (when `AUTOMIG_REGISTRY` is set), then deploy **only** to the environment matching the branch (`drift-check` archiving `drift-report-*.md`, followed by `migrate`):
+  - `dev` / `develop` → **Dev** (automatic, no approval)
+  - `staging` / `stage` → **Staging** (Manual Approval, 7-day timeout)
+  - `uat` → **UAT** (Manual Approval, 7-day timeout)
+  - `prod` / `production` / `main` / `master` → **Prod** (Manual Approval + `BACKUP_CONFIRMED` checkbox, 7-day timeout)
+  - Providers whose `db-conn-<provider>-<env>` credential is not configured are automatically `[SKIP]`ped.
 
 ### Selecting a Database Track in Jenkins
 

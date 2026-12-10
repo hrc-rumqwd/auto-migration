@@ -1,6 +1,10 @@
 // AutoMigration Scripted Pipeline — PostgreSQL Track (Self-Contained)
 // PRs: SQLFluff Lint + Static Validate + Ephemeral PostgreSQL Dry-Run & Idempotency
-// Main/Master/Postgres: Build & Push Immutable Image -> Promote dev -> staging -> uat (approval) -> prod (approval + backup check)
+// Branch-per-Environment:
+//   - dev / develop                    -> Auto deploy to Dev
+//   - staging / stage                  -> Manual Approval -> Deploy Staging
+//   - uat                              -> Manual Approval -> Deploy UAT
+//   - prod / production / main / master -> Manual Approval + BACKUP_CONFIRMED -> Deploy Prod
 //
 // Usage:
 //   1. Direct Jenkins Script Path: jenkins/Jenkinsfile.postgres
@@ -22,7 +26,7 @@ def runPipeline() {
                 def gitShortSha = env.GIT_COMMIT ? env.GIT_COMMIT.take(12) : env.BUILD_NUMBER
                 def immutableImage = "${dockerRegistry}/${imageName}:${gitShortSha}"
                 def isChangeRequest = env.CHANGE_ID?.trim() ? true : false
-                def isDeployBranch = ['main', 'master', 'postgres'].contains(env.BRANCH_NAME)
+                def targetEnv = isChangeRequest ? null : resolveTargetEnvironment(env.BRANCH_NAME)
 
                 withEnv([
                     "DOCKER_REGISTRY=${dockerRegistry}",
@@ -50,7 +54,7 @@ def runPipeline() {
                         }
                     }
 
-                    if (isDeployBranch && env.AUTOMIG_REGISTRY?.trim()) {
+                    if (targetEnv && env.AUTOMIG_REGISTRY?.trim()) {
                         stage('Push Immutable Image') {
                             if (env.DOCKER_REGISTRY.startsWith('localhost:') || env.DOCKER_REGISTRY.startsWith('127.0.0.1:')) {
                                 sh 'docker push "${IMMUTABLE_IMAGE}"'
@@ -70,51 +74,69 @@ def runPipeline() {
                         }
                     }
 
-                    if (isDeployBranch) {
-                        stage('Deploy Dev (PostgreSQL)') {
-                            tryDeployPostgres('dev', 'db-conn-postgres-dev', "${env.IMMUTABLE_IMAGE}")
-                        }
-
-                        stage('Deploy Staging (PostgreSQL)') {
-                            tryDeployPostgres('staging', 'db-conn-postgres-staging', "${env.IMMUTABLE_IMAGE}")
-                        }
-
-                        stage('Deploy UAT (PostgreSQL)') {
-                            if (!hasCredential('db-conn-postgres-uat')) {
-                                echo '[SKIP] Credential db-conn-postgres-uat is not configured — skipping UAT (PostgreSQL).'
-                            } else {
-                                input message: 'Approve PostgreSQL database migration deployment to UAT?', ok: 'Deploy UAT'
-                                tryDeployPostgres('uat', 'db-conn-postgres-uat', "${env.IMMUTABLE_IMAGE}")
-                            }
-                        }
-
-                        stage('Deploy Prod (PostgreSQL)') {
-                            if (!hasCredential('db-conn-postgres-prod')) {
-                                echo '[SKIP] Credential db-conn-postgres-prod is not configured — skipping Prod (PostgreSQL).'
-                            } else {
-                                def approval = input(
-                                    message: 'Approve PostgreSQL database migration deployment to PRODUCTION?',
-                                    ok: 'Deploy Prod',
-                                    parameters: [
-                                        booleanParam(
-                                            name: 'BACKUP_CONFIRMED',
-                                            defaultValue: false,
-                                            description: 'Confirm that pre-deployment PostgreSQL backup has been completed and verified'
-                                        )
-                                    ]
-                                )
-                                if (!approval) {
-                                    error('Production deployment aborted: BACKUP_CONFIRMED checkbox must be checked.')
-                                }
-                                tryDeployPostgres('prod', 'db-conn-postgres-prod', "${env.IMMUTABLE_IMAGE}")
-                            }
-                        }
+                    if (targetEnv) {
+                        deployForEnvironment(targetEnv, "${env.IMMUTABLE_IMAGE}")
+                    } else if (!isChangeRequest) {
+                        echo "[SKIP] Branch '${env.BRANCH_NAME}' is not mapped to a deployment environment (dev, staging, uat, prod/main)."
                     }
                 }
             } finally {
                 sh 'docker image prune -f --filter "until=24h" || true'
             }
         }
+    }
+}
+
+def resolveTargetEnvironment(String rawBranch) {
+    def b = rawBranch?.trim()?.toLowerCase()
+    switch (b) {
+        case ['dev', 'develop']:
+            return 'dev'
+        case ['staging', 'stage']:
+            return 'staging'
+        case ['uat']:
+            return 'uat'
+        case ['prod', 'production', 'main', 'master']:
+            return 'prod'
+        default:
+            return null
+    }
+}
+
+def deployForEnvironment(String targetEnv, String imageRef) {
+    def envUpper = targetEnv.toUpperCase()
+    def credId = "db-conn-postgres-${targetEnv}"
+
+    stage("Deploy ${envUpper} (PostgreSQL)") {
+        if (!hasCredential(credId)) {
+            echo "[SKIP] Credential '${credId}' is not configured — skipping ${envUpper} (PostgreSQL)."
+            return
+        }
+
+        if (targetEnv in ['staging', 'uat']) {
+            timeout(time: 7, unit: 'DAYS') {
+                input message: "Approve PostgreSQL database migration deployment to ${envUpper}?", ok: "Deploy ${envUpper}"
+            }
+        } else if (targetEnv == 'prod') {
+            def approval = timeout(time: 7, unit: 'DAYS') {
+                input(
+                    message: 'Approve PostgreSQL database migration deployment to PRODUCTION?',
+                    ok: 'Deploy Prod',
+                    parameters: [
+                        booleanParam(
+                            name: 'BACKUP_CONFIRMED',
+                            defaultValue: false,
+                            description: 'Confirm that pre-deployment PostgreSQL backup has been completed and verified'
+                        )
+                    ]
+                )
+            }
+            if (!approval) {
+                error('Production deployment aborted: BACKUP_CONFIRMED checkbox must be checked.')
+            }
+        }
+
+        tryDeployPostgres(targetEnv, credId, imageRef)
     }
 }
 
