@@ -1,6 +1,10 @@
 // AutoMigration Scripted Pipeline — Oracle Track (Self-Contained)
 // PRs: SQLFluff Lint + Static Validate + Ephemeral Oracle Dry-Run & Idempotency
-// Main/Master/Oracle: Build & Push Immutable Image -> Promote dev -> staging -> uat (approval) -> prod (approval + backup check)
+// Branch-per-Environment:
+//   - dev / develop                    -> Auto deploy to Dev
+//   - staging / stage                  -> Manual Approval -> Deploy Staging
+//   - uat                              -> Manual Approval -> Deploy UAT
+//   - prod / production / main / master -> Manual Approval + BACKUP_CONFIRMED -> Deploy Prod
 //
 // Usage:
 //   1. Direct Jenkins Script Path: jenkins/Jenkinsfile.oracle
@@ -22,7 +26,7 @@ def runPipeline() {
                 def gitShortSha = env.GIT_COMMIT ? env.GIT_COMMIT.take(12) : env.BUILD_NUMBER
                 def immutableImage = "${dockerRegistry}/${imageName}:${gitShortSha}"
                 def isChangeRequest = env.CHANGE_ID?.trim() ? true : false
-                def isDeployBranch = ['main', 'master', 'oracle'].contains(env.BRANCH_NAME)
+                def targetEnv = isChangeRequest ? null : resolveTargetEnvironment(env.BRANCH_NAME)
 
                 withEnv([
                     "DOCKER_REGISTRY=${dockerRegistry}",
@@ -50,7 +54,7 @@ def runPipeline() {
                         }
                     }
 
-                    if (isDeployBranch && env.AUTOMIG_REGISTRY?.trim()) {
+                    if (targetEnv && env.AUTOMIG_REGISTRY?.trim()) {
                         stage('Push Immutable Image') {
                             if (env.DOCKER_REGISTRY.startsWith('localhost:') || env.DOCKER_REGISTRY.startsWith('127.0.0.1:')) {
                                 sh 'docker push "${IMMUTABLE_IMAGE}"'
@@ -70,51 +74,69 @@ def runPipeline() {
                         }
                     }
 
-                    if (isDeployBranch) {
-                        stage('Deploy Dev (Oracle)') {
-                            tryDeployOracle('dev', 'db-conn-oracle-dev', "${env.IMMUTABLE_IMAGE}")
-                        }
-
-                        stage('Deploy Staging (Oracle)') {
-                            tryDeployOracle('staging', 'db-conn-oracle-staging', "${env.IMMUTABLE_IMAGE}")
-                        }
-
-                        stage('Deploy UAT (Oracle)') {
-                            if (!hasCredential('db-conn-oracle-uat')) {
-                                echo '[SKIP] Credential db-conn-oracle-uat is not configured — skipping UAT (Oracle).'
-                            } else {
-                                input message: 'Approve Oracle database migration deployment to UAT?', ok: 'Deploy UAT'
-                                tryDeployOracle('uat', 'db-conn-oracle-uat', "${env.IMMUTABLE_IMAGE}")
-                            }
-                        }
-
-                        stage('Deploy Prod (Oracle)') {
-                            if (!hasCredential('db-conn-oracle-prod')) {
-                                echo '[SKIP] Credential db-conn-oracle-prod is not configured — skipping Prod (Oracle).'
-                            } else {
-                                def approval = input(
-                                    message: 'Approve Oracle database migration deployment to PRODUCTION?',
-                                    ok: 'Deploy Prod',
-                                    parameters: [
-                                        booleanParam(
-                                            name: 'BACKUP_CONFIRMED',
-                                            defaultValue: false,
-                                            description: 'Confirm that pre-deployment Oracle backup has been completed and verified'
-                                        )
-                                    ]
-                                )
-                                if (!approval) {
-                                    error('Production deployment aborted: BACKUP_CONFIRMED checkbox must be checked.')
-                                }
-                                tryDeployOracle('prod', 'db-conn-oracle-prod', "${env.IMMUTABLE_IMAGE}")
-                            }
-                        }
+                    if (targetEnv) {
+                        deployForEnvironment(targetEnv, "${env.IMMUTABLE_IMAGE}")
+                    } else if (!isChangeRequest) {
+                        echo "[SKIP] Branch '${env.BRANCH_NAME}' is not mapped to a deployment environment (dev, staging, uat, prod/main)."
                     }
                 }
             } finally {
                 sh 'docker image prune -f --filter "until=24h" || true'
             }
         }
+    }
+}
+
+def resolveTargetEnvironment(String rawBranch) {
+    def b = rawBranch?.trim()?.toLowerCase()
+    switch (b) {
+        case ['dev', 'develop']:
+            return 'dev'
+        case ['staging', 'stage']:
+            return 'staging'
+        case ['uat']:
+            return 'uat'
+        case ['prod', 'production', 'main', 'master']:
+            return 'prod'
+        default:
+            return null
+    }
+}
+
+def deployForEnvironment(String targetEnv, String imageRef) {
+    def envUpper = targetEnv.toUpperCase()
+    def credId = "db-conn-oracle-${targetEnv}"
+
+    stage("Deploy ${envUpper} (Oracle)") {
+        if (!hasCredential(credId)) {
+            echo "[SKIP] Credential '${credId}' is not configured — skipping ${envUpper} (Oracle)."
+            return
+        }
+
+        if (targetEnv in ['staging', 'uat']) {
+            timeout(time: 7, unit: 'DAYS') {
+                input message: "Approve Oracle database migration deployment to ${envUpper}?", ok: "Deploy ${envUpper}"
+            }
+        } else if (targetEnv == 'prod') {
+            def approval = timeout(time: 7, unit: 'DAYS') {
+                input(
+                    message: 'Approve Oracle database migration deployment to PRODUCTION?',
+                    ok: 'Deploy Prod',
+                    parameters: [
+                        booleanParam(
+                            name: 'BACKUP_CONFIRMED',
+                            defaultValue: false,
+                            description: 'Confirm that pre-deployment Oracle backup has been completed and verified'
+                        )
+                    ]
+                )
+            }
+            if (!approval) {
+                error('Production deployment aborted: BACKUP_CONFIRMED checkbox must be checked.')
+            }
+        }
+
+        tryDeployOracle(targetEnv, credId, imageRef)
     }
 }
 

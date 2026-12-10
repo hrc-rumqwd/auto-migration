@@ -18,6 +18,11 @@
 //
 // Note: Each file in jenkins/ is self-contained and can also be referenced directly
 //       via Jenkins Job "Script Path" without using this root router.
+//       Target environment is resolved independently from BRANCH_NAME:
+//         dev / develop                    -> dev (auto)
+//         staging / stage                  -> staging (manual approval)
+//         uat                              -> uat (manual approval)
+//         prod / production / main / master -> prod (manual approval + BACKUP_CONFIRMED)
 
 def runner = null
 
